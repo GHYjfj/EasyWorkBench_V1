@@ -1,7 +1,9 @@
-#include "crow_all.h"
+#include "crow.h"                    // 主头文件
+#include "crow/middlewares/cors.h"   // CORS中间件
 #include "json.hpp"
 #include <fstream>
 #include <iostream>
+#include <filesystem>
 
 using json = nlohmann::json;
 
@@ -38,25 +40,30 @@ void save_users(const json& data)
 // ------------------------------
 int main()
 {
-#include <filesystem>
-    std::cout << "Working Dir: " << std::filesystem::current_path() << std::endl;
+    std::cout << "Working Dir: "
+        << std::filesystem::current_path()
+        << std::endl;
 
     crow::SimpleApp app;
 
+    // ------------------------------
     // 测试路由
+    // ------------------------------
     CROW_ROUTE(app, "/ping")
         ([]() {
         return "User Service OK";
             });
 
+    // ------------------------------
     // GET /register
+    // ------------------------------
     CROW_ROUTE(app, "/register").methods("GET"_method)
         ([]() {
         return "Use POST /register to create a new user";
             });
 
     // ------------------------------
-    // POST /register （已修复）
+    // POST /register
     // ------------------------------
     CROW_ROUTE(app, "/register").methods("POST"_method)
         ([](const crow::request& req) {
@@ -110,47 +117,52 @@ int main()
         return crow::response(200, "Register success");
             });
 
+    // ------------------------------
     // POST /login
+    // ------------------------------
     CROW_ROUTE(app, "/login").methods("POST"_method)
         ([](const crow::request& req) {
+
+        json body;
         try {
-            json body = json::parse(req.body);
-
-            if (!body.contains("username") || !body.contains("password")) {
-                return crow::response(400, "Missing username or password");
-            }
-
-            std::string username = body["username"];
-            std::string password = body["password"];
-            json users = load_users();
-
-            bool ok = false;
-            for (auto& u : users) {
-                if (u["username"] == username && u["password"] == password) {
-                    ok = true;
-                    break;
-                }
-            }
-
-            if (!ok)
-                return crow::response(401, "{\"status\":\"fail\",\"reason\":\"wrong username or password\"}");
-
-            // 生成简化 token
-            std::string token = username + "_token_" + std::to_string(time(nullptr));
-
-            json resp;
-            resp["status"] = "ok";
-            resp["token"] = token;
-
-            return crow::response(resp.dump());
+            body = json::parse(req.body);
         }
         catch (...) {
             return crow::response(400, "Invalid JSON");
         }
+
+        if (!body.contains("username") || !body.contains("password")) {
+            return crow::response(400, "Missing username or password");
+        }
+
+        std::string username = body["username"];
+        std::string password = body["password"];
+        json users = load_users();
+
+        bool ok = false;
+        for (auto& u : users) {
+            if (u["username"] == username && u["password"] == password) {
+                ok = true;
+                break;
+            }
+        }
+
+        if (!ok)
+            return crow::response(401, "{\"status\":\"fail\",\"reason\":\"wrong username or password\"}");
+
+        // 简单 token
+        std::string token = username + "_token_" + std::to_string(time(nullptr));
+
+        json resp;
+        resp["status"] = "ok";
+        resp["token"] = token;
+
+        return crow::response(resp.dump());
             });
 
-
+    // ------------------------------
     // GET /users
+    // ------------------------------
     CROW_ROUTE(app, "/users")
         ([]() {
         json users = load_users();

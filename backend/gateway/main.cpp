@@ -1,4 +1,6 @@
-#include "crow_all.h"
+// backend/gateway/main.cpp
+#include "crow.h"
+#include "crow/middlewares/cors.h"
 #include "json.hpp"
 #include <fstream>
 #include <filesystem>
@@ -8,15 +10,21 @@
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
-const std::string STORAGE_ROOT = "file-store";
-
-// --------------------
-// 用户数据管理
-// --------------------
+// ------------------------------
+// 用户数据操作
+// ------------------------------
 json load_users() {
+    if (!fs::exists("users.json")) {
+        std::ofstream create("users.json");
+        create << "[]";
+    }
+
     std::ifstream in("users.json");
-    if (!in.is_open()) return json::array();
-    json j; in >> j;
+    json j;
+    try { in >> j; }
+    catch (...) { return json::array(); }
+
+    if (!j.is_array()) return json::array();
     return j;
 }
 
@@ -25,40 +33,45 @@ void save_users(const json& data) {
     out << data.dump(4);
 }
 
-// --------------------
-// 文件夹管理
-// --------------------
-void ensure_user_dir(const std::string& username) {
-    fs::path dir = fs::path(STORAGE_ROOT) / username;
-    if (!fs::exists(dir)) fs::create_directories(dir);
-}
 
-// --------------------
-// 文件列表
-// --------------------
-json list_files(const std::string& username) {
-    ensure_user_dir(username);
-    json files = json::array();
-    for (auto& p : fs::directory_iterator(fs::path(STORAGE_ROOT) / username)) {
-        if (fs::is_regular_file(p)) files.push_back(p.path().filename().string());
-    }
-    return files;
-}
-
-// --------------------
-// 主函数
-// --------------------
+// ------------------------------
+// 主程序
+// ------------------------------
 int main() {
-    crow::SimpleApp app;
+    crow::App<crow::CORSHandler> app;
 
-    // 1. Gateway 健康检查
-    CROW_ROUTE(app, "/ping")([]() { return "Gateway OK"; });
+    // ------------------------------
+    // CORS 设置（由 CORSHandler 自动处理 OPTIONS）
+    // ------------------------------
+    auto& cors = app.get_middleware<crow::CORSHandler>();
+    cors
+        .global()
+        .origin("*")
+        .headers("Content-Type", "X-Custom-Header")
+        .methods("POST"_method, "GET"_method, "OPTIONS"_method)
+        .allow_credentials();
 
-    // 2. 用户注册
-    CROW_ROUTE(app, "/register").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
+    std::cout << "[Gateway Service] Running at http://localhost:5000\n";
+
+    // ------------------------------
+    // 测试接口
+    // ------------------------------
+    CROW_ROUTE(app, "/ping")([] {
+        return crow::response(200, "Gateway OK");
+        });
+
+    // ------------------------------
+    // 注册接口 POST /register
+    // ------------------------------
+    CROW_ROUTE(app, "/register").methods("POST"_method)
+        ([](const crow::request& req) {
         json body;
+
+        // 解析 JSON
         try { body = json::parse(req.body); }
-        catch (...) { return crow::response(400, "Invalid JSON"); }
+        catch (...) {
+            return crow::response(400, "Invalid JSON");
+        }
 
         if (!body.contains("username") || !body.contains("password"))
             return crow::response(400, "Missing fields");
@@ -67,20 +80,34 @@ int main() {
         std::string password = body["password"];
 
         json users = load_users();
+
+        // 检查是否存在
         for (auto& u : users)
             if (u["username"] == username)
                 return crow::response(409, "Username exists");
 
-        users.push_back({ {"username", username}, {"password", password} });
+        // 写入新用户
+        users.push_back({
+            {"username", username},
+            {"password", password}
+            });
         save_users(users);
-        return crow::response(200, "Register OK");
-        });
 
-    // 3. 用户登录
-    CROW_ROUTE(app, "/login").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
+        return crow::response(200, "Register OK");
+            });
+
+
+    // ------------------------------
+    // 登录接口 POST /login
+    // ------------------------------
+    CROW_ROUTE(app, "/login").methods("POST"_method)
+        ([](const crow::request& req) {
         json body;
+
         try { body = json::parse(req.body); }
-        catch (...) { return crow::response(400, "Invalid JSON"); }
+        catch (...) {
+            return crow::response(400, "Invalid JSON");
+        }
 
         if (!body.contains("username") || !body.contains("password"))
             return crow::response(400, "Missing fields");
@@ -89,56 +116,37 @@ int main() {
         std::string password = body["password"];
 
         json users = load_users();
+
         bool ok = false;
         for (auto& u : users)
-            if (u["username"] == username && u["password"] == password) { ok = true; break; }
+            if (u["username"] == username && u["password"] == password) {
+                ok = true;
+                break;
+            }
 
-        if (!ok) return crow::response(401, "Wrong credentials");
+        if (!ok)
+            return crow::response(401, "Wrong credentials");
 
         json resp;
         resp["status"] = "ok";
         resp["token"] = username + "_token_" + std::to_string(time(nullptr));
-        return crow::response(resp.dump());
-        });
 
-    // 4. 文件列表（直接用本地逻辑，不请求 file-service）
-    CROW_ROUTE(app, "/files").methods(crow::HTTPMethod::Get)([](const crow::request& req) {
-        auto username = req.url_params.get("username");
-        if (!username) return crow::response(400, "Missing username");
-        json files = list_files(username);
-        return crow::response(files.dump());
-        });
+        return crow::response(200, resp.dump());
+            });
 
-    // 5. 文件上传
-    CROW_ROUTE(app, "/upload").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
-        auto username = req.url_params.get("username");
-        auto filename = req.url_params.get("filename");
-        if (!username || !filename) return crow::response(400, "Missing username or filename");
 
-        ensure_user_dir(username);
-        fs::path file_path = fs::path(STORAGE_ROOT) / username / filename;
-        std::ofstream out(file_path, std::ios::binary);
-        out << req.body;
-        out.close();
+    // ------------------------------
+    // 列出所有用户 GET /users
+    // ------------------------------
+    CROW_ROUTE(app, "/users")
+        ([] {
+        json users = load_users();
+        return crow::response(200, users.dump());
+            });
 
-        return crow::response(200, "Upload OK");
-        });
 
-    // 6. 文件下载
-    CROW_ROUTE(app, "/download").methods(crow::HTTPMethod::Get)([](const crow::request& req) {
-        auto username = req.url_params.get("username");
-        auto filename = req.url_params.get("filename");
-        if (!username || !filename) return crow::response(400, "Missing username or filename");
-
-        fs::path file_path = fs::path(STORAGE_ROOT) / username / filename;
-        if (!fs::exists(file_path)) return crow::response(404, "File not found");
-
-        std::ifstream in(file_path, std::ios::binary);
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        return crow::response(ss.str());
-        });
-
-    std::cout << "[Gateway Service] Running at http://localhost:5000\n";
+    // ------------------------------
+    // 启动服务
+    // ------------------------------
     app.port(5000).multithreaded().run();
 }

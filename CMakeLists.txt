@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 指定第三方头文件路径
 include_directories(${CMAKE_SOURCE_DIR}/third-party)
 include_directories(${CMAKE_SOURCE_DIR}/third-party/asio)
+include_directories(${CMAKE_SOURCE_DIR}/third-party/Crow/include)
 
 # 添加微服务子目录
 add_subdirectory(backend/user-service)

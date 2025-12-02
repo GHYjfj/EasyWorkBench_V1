@@ -1,4 +1,5 @@
-#include "crow_all.h"
+#include "crow.h"
+#include "crow/middlewares/cors.h"
 #include "json.hpp"
 #include <fstream>
 #include <filesystem>
@@ -10,52 +11,74 @@ namespace fs = std::filesystem;
 const std::string STORAGE_ROOT = "file-store";
 
 // ------------------------------
-// 辅助函数：确保用户目录存在
+// 确保用户目录存在
 // ------------------------------
 void ensure_user_dir(const std::string& username) {
     fs::path dir = fs::path(STORAGE_ROOT) / username;
-    if (!fs::exists(dir)) {
+    if (!fs::exists(dir))
         fs::create_directories(dir);
-    }
 }
 
 // ------------------------------
-// 获取用户文件列表
+// 列出用户文件
 // ------------------------------
 json list_files(const std::string& username) {
     ensure_user_dir(username);
+
     json files = json::array();
-    for (auto& p : fs::directory_iterator(fs::path(STORAGE_ROOT) / username)) {
-        if (fs::is_regular_file(p)) {
+    fs::path user_dir = fs::path(STORAGE_ROOT) / username;
+
+    for (auto& p : fs::directory_iterator(user_dir)) {
+        if (fs::is_regular_file(p))
             files.push_back(p.path().filename().string());
-        }
     }
+
     return files;
 }
 
 // ------------------------------
-// 主程序入口
+// 主程序
 // ------------------------------
 int main() {
-    crow::SimpleApp app;
+    crow::App<crow::CORSHandler> app;
 
-    // GET /ping
-    CROW_ROUTE(app, "/ping")([]() { return "File Service OK"; });
+    // ---- CORS 设置 -------------------------------------------------
+    auto& cors = app.get_middleware<crow::CORSHandler>();
+    cors
+        .global()
+        .origin("*")
+        .headers("Content-Type")
+        .methods("GET"_method, "POST"_method, "OPTIONS"_method)
+        .allow_credentials();
 
+    std::cout << "[File Service] Running at http://localhost:5002\n";
+
+    // ------------------------------
+    // 测试接口
+    // ------------------------------
+    CROW_ROUTE(app, "/ping")([] {
+        return crow::response(200, "File Service OK");
+        });
+
+    // ------------------------------
     // GET /files?username=xxx
-    CROW_ROUTE(app, "/files")
-        ([](const crow::request& req) {
+    // ------------------------------
+    CROW_ROUTE(app, "/files")([](const crow::request& req) {
         auto username = req.url_params.get("username");
-        if (!username) return crow::response(400, "Missing username");
-        json files = list_files(username);
-        return crow::response(files.dump());
-            });
+        if (!username)
+            return crow::response(400, "Missing username");
 
-    // GET /download?username=xxx&filename=yyy
-    CROW_ROUTE(app, "/download")
-        ([](const crow::request& req) {
+        json files = list_files(username);
+        return crow::response(200, files.dump());
+        });
+
+    // ------------------------------
+    // 下载文件：GET /download?username=&filename=
+    // ------------------------------
+    CROW_ROUTE(app, "/download")([](const crow::request& req) {
         auto username = req.url_params.get("username");
         auto filename = req.url_params.get("filename");
+
         if (!username || !filename)
             return crow::response(400, "Missing username or filename");
 
@@ -63,30 +86,48 @@ int main() {
         if (!fs::exists(file_path))
             return crow::response(404, "File not found");
 
+        // 读取文件
         std::ifstream in(file_path, std::ios::binary);
+        if (!in.is_open())
+            return crow::response(500, "Cannot open file");
+
         std::ostringstream ss;
         ss << in.rdbuf();
-        return crow::response(ss.str());
-            });
+        std::string data = ss.str();
 
-    // POST /upload?username=xxx&filename=yyy
+        auto res = crow::response(200);
+        res.set_header("Content-Type", "application/octet-stream");
+        res.body = data;
+        return res;
+        });
+
+    // ------------------------------
+    // 上传文件：POST /upload?username=&filename=
+    // ------------------------------
     CROW_ROUTE(app, "/upload").methods("POST"_method)
         ([](const crow::request& req) {
         auto username = req.url_params.get("username");
         auto filename = req.url_params.get("filename");
+
         if (!username || !filename)
             return crow::response(400, "Missing username or filename");
 
         ensure_user_dir(username);
+
         fs::path file_path = fs::path(STORAGE_ROOT) / username / filename;
 
         std::ofstream out(file_path, std::ios::binary);
+        if (!out.is_open())
+            return crow::response(500, "Write error");
+
         out << req.body;
         out.close();
 
         return crow::response(200, "File uploaded");
             });
 
-    std::cout << "[File Service] started at http://localhost:5002\n";
+    // ------------------------------
+    // 启动服务
+    // ------------------------------
     app.port(5002).multithreaded().run();
 }

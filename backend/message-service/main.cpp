@@ -1,10 +1,14 @@
-#include "crow_all.h"
+#include "crow.h"
+#include "crow/middlewares/cors.h"
+#include "json.hpp"
 #include <unordered_set>
 #include <mutex>
 #include <iostream>
 
 std::unordered_set<crow::websocket::connection*> clients;
 std::mutex mtx;
+
+// --------------- WebSocket Hooks -----------------
 
 void on_open(crow::websocket::connection& conn) {
     std::lock_guard<std::mutex> lock(mtx);
@@ -16,8 +20,10 @@ void on_message(crow::websocket::connection& conn, const std::string& data, uint
     std::lock_guard<std::mutex> lock(mtx);
     std::cout << "[Message Service] Received: " << data << "\n";
 
-    for (auto c : clients) {
-        c->send_text("[Broadcast] " + data);
+    // 广播消息
+    for (auto* c : clients) {
+        if (c != nullptr)
+            c->send_text("[Broadcast] " + data);
     }
 }
 
@@ -27,17 +33,25 @@ void on_close(crow::websocket::connection& conn, const std::string&, uint64_t) {
     std::cout << "[Message Service] WS closed\n";
 }
 
+// ---------------- Main ---------------------------
+
 int main() {
-    crow::SimpleApp app;
+    crow::App<crow::CORSHandler> app;
 
-    CROW_ROUTE(app, "/ping")
-        ([]() {
+    // ---- WebSocket 默认不能跨域，手动加 CORS ----
+    auto& cors = app.get_middleware<crow::CORSHandler>();
+    cors.global()
+        .origin("*")
+        .headers("Content-Type")
+        .methods("GET"_method, "POST"_method, "OPTIONS"_method);
+
+    // 普通 HTTP 测试
+    CROW_ROUTE(app, "/ping")([] {
         return "Message Service OK";
-            });
+        });
 
-    //  旧版 Crow 必须写成 websocket(&app)
-    CROW_ROUTE(app, "/ws")
-        .websocket(&app)
+    // WebSocket
+    CROW_WEBSOCKET_ROUTE(app, "/ws")
         .onopen(on_open)
         .onmessage(on_message)
         .onclose(on_close);

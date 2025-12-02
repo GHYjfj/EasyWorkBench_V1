@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>EasyWorkBench Dashboard</title>
+</head>
+<body>
+    <h2>Welcome, <span id="user"></span></h2>
+
+    <h3>File Management</h3>
+    <input type="file" id="fileInput">
+    <button onclick="uploadFile()">Upload</button>
+    <ul id="fileList"></ul>
+
+    <h3>Chat</h3>
+    <input id="msg" placeholder="Type a message">
+    <button onclick="sendMsg()">Send</button>
+    <ul id="chatList"></ul>
+
+    <script src="app.js"></script>
+</body>
+</html>
